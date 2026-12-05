@@ -239,23 +239,33 @@ class MainActivity : ComponentActivity() {
                     if (formError != null) {
                         android.util.Log.w("AdMob", "Consent form error: ${formError.message}")
                     }
+                    AdsConsent.refresh(consentInfo)
+                    AdsConsent.markSettled()
                     if (consentInfo.canRequestAds()) initializeMobileAds()
                 }
             },
             { requestConsentError: com.google.android.ump.FormError ->
                 android.util.Log.w("AdMob", "Consent info update failed: ${requestConsentError.message}")
+                AdsConsent.refresh(consentInfo)
+                AdsConsent.markSettled()
                 if (consentInfo.canRequestAds()) initializeMobileAds()
             },
         )
 
         // If consent was already granted on a previous launch, initialize immediately
         // without waiting for the network round-trip above to complete.
-        if (consentInfo.canRequestAds()) initializeMobileAds()
+        if (consentInfo.canRequestAds()) {
+            AdsConsent.refresh(consentInfo)
+            AdsConsent.markSettled()
+            initializeMobileAds()
+        }
     }
 
     /** Initializes the GMA SDK once, then preloads the interstitial on the main thread. */
     private fun initializeMobileAds() {
         if (!mobileAdsInitialized.compareAndSet(false, true)) return
+        // Banner (and interstitial) requests are allowed from here on - consent is settled.
+        AdsConsent.markAdsReady()
         com.google.android.gms.ads.MobileAds.initialize(this@MainActivity) {
             // MobileAds.initialize callback fires on a background thread; AdMob load/show
             // calls (including InterstitialAd.load) must run on the main UI thread.
@@ -1122,6 +1132,8 @@ private fun VisualizerScreen(onExportSuccess: () -> Unit = {}) {
                 val billingManager = (LocalContext.current.applicationContext as AbstraktApp).billingManager
                 val hasPro by billingManager.hasProState.collectAsState()
                 val showAds = !hasPro
+                // Same banner as before; it only requests an ad once UMP consent allows it.
+                val adsReady by AdsConsent.adsReady.collectAsState()
                 if (showAds) {
                     Spacer(Modifier.height(8.dp))
                     AndroidView(
@@ -1130,7 +1142,12 @@ private fun VisualizerScreen(onExportSuccess: () -> Unit = {}) {
                             com.google.android.gms.ads.AdView(ctx).apply {
                                 setAdSize(com.google.android.gms.ads.AdSize.BANNER)
                                 adUnitId = AdUnits.bannerId
-                                loadAd(com.google.android.gms.ads.AdRequest.Builder().build())
+                            }
+                        },
+                        update = { adView ->
+                            if (adsReady && adView.tag != "loaded") {
+                                adView.tag = "loaded"
+                                adView.loadAd(com.google.android.gms.ads.AdRequest.Builder().build())
                             }
                         },
                     )
@@ -3686,6 +3703,25 @@ private fun KaleidoSettingsContent(
                     checkedTrackColor = NeonCyan.copy(alpha = 0.4f),
                 ),
             )
+        }
+
+        // Ad consent choices (GDPR) - only shown where Google's UMP requires it.
+        val privacyOptionsRequired by AdsConsent.privacyOptionsRequired.collectAsState()
+        if (privacyOptionsRequired && activity != null) {
+            Spacer(Modifier.height(8.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { AdsConsent.showPrivacyOptions(activity) }
+                    .padding(vertical = 8.dp),
+            ) {
+                Text("Privacy options", style = MaterialTheme.typography.bodyMedium, color = Color.White)
+                Text(
+                    "Change your ad consent choices.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
 
         Spacer(Modifier.height(96.dp))
