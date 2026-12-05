@@ -24,3 +24,5 @@
 -keep class com.google.android.gms.ads.** { *; }
 -keep class com.google.android.gms.internal.ads.** { *; }
 -dontwarn com.google.android.gms.ads.**
+# JLargeArrays (via JTransforms FFT) references JVM-only sun.misc.Cleaner; absent on Android.
+-dontwarn sun.misc.**
