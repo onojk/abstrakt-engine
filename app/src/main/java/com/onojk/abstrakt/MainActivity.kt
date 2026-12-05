@@ -791,9 +791,19 @@ private fun VisualizerScreen(onExportSuccess: () -> Unit = {}) {
         }
     }
 
-    // Pre-warm built-in painter snapshots so the first Random Mosaic tap is instant.
-    LaunchedEffect(Unit) {
+    // Deferred painter snapshots. On a fresh install these are rendered offscreen on the GPU
+    // (~1 s), which used to run during startup and hold back the first visualizer frame.
+    // Now: instant for returning users (files cached), otherwise 30 s after the visualizer is
+    // up, or immediately when the user opens a sheet that needs them.
+    LaunchedEffect(isRendererReady) {
+        if (!isRendererReady) return@LaunchedEffect
+        if (!PainterSnapshotter.hasBuiltinSnapshots(context)) delay(30_000L)
         builtinSnapshotFiles = PainterSnapshotter.ensureBuiltinSnapshots(context)
+    }
+    LaunchedEffect(showAddSheet, showCapturePickerFor) {
+        if ((showAddSheet || showCapturePickerFor) && builtinSnapshotFiles.isEmpty()) {
+            builtinSnapshotFiles = PainterSnapshotter.ensureBuiltinSnapshots(context)
+        }
     }
 
     // Poll capture progress while a Capture Mosaic is active.

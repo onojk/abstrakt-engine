@@ -3,6 +3,7 @@ package com.onojk.abstrakt.gl
 import android.content.Context
 import android.graphics.Bitmap
 import android.opengl.EGL14
+import kotlinx.coroutines.sync.withLock
 import android.opengl.GLES30
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
@@ -35,7 +36,18 @@ internal object PainterSnapshotter {
     private const val SYNTH_PEAK      = 0.6f
     private const val SYNTH_TIME      = 5.0f  // fixed u_time → deterministic, non-empty output
 
+    /** True when every built-in snapshot is already on disk (cheap file checks only). */
+    fun hasBuiltinSnapshots(context: Context): Boolean {
+        val dir = File(context.filesDir, "builtin_snapshots")
+        return SNAPSHOT_PAINTERS.all { p -> File(dir, "${p.name.lowercase()}.jpg").let { it.exists() && it.length() > 0L } }
+    }
+
+    // Serialises callers: the screen and the "+" sheet can both ask at once, and two
+    // concurrent pbuffer renders would compete with the live visualizer for the GPU.
+    private val renderLock = kotlinx.coroutines.sync.Mutex()
+
     suspend fun ensureBuiltinSnapshots(context: Context): List<File> = withContext(Dispatchers.IO) {
+      renderLock.withLock {
         val dir = File(context.filesDir, "builtin_snapshots").also { it.mkdirs() }
         val files = SNAPSHOT_PAINTERS.map { p -> File(dir, "${p.name.lowercase()}.jpg") }
         val missing = files.filter { !it.exists() || it.length() == 0L }
@@ -48,6 +60,7 @@ internal object PainterSnapshotter {
             }
         }
         files.filter { it.exists() && it.length() > 0L }
+      }
     }
 
     private fun renderToJpegs(painters: List<Painter>, outFiles: List<File>) {

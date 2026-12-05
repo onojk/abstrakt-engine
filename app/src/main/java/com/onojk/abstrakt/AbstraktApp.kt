@@ -21,8 +21,9 @@ class AbstraktApp : Application() {
         SkinSlotRegistry.init(this)
         // Clean up any leftover temp camera files from a previous killed session.
         File(filesDir, "camera_captures").listFiles()?.forEach { it.delete() }
-        // Pre-warm built-in painter snapshots so first Random Mosaic tap is instant.
-        appScope.launch { PainterSnapshotter.ensureBuiltinSnapshots(this@AbstraktApp) }
+        // Built-in painter snapshots are NOT pre-warmed here any more: on a fresh install
+        // that offscreen GL render ran during startup and delayed the first visualizer frame.
+        // VisualizerScreen now creates them lazily (see "Deferred painter snapshots").
 
         // Crashlytics: respect user's opt-out preference. Default = enabled.
         // SharedPreferences is used (not DataStore) because we need a synchronous
