@@ -45,4 +45,6 @@ object Funnel {
     const val FIRST_EXPORT_STARTED  = "first_export_started"
     const val FIRST_EXPORT_COMPLETED = "first_export_completed"
     const val DEMO_MUTED            = "demo_muted"
+    /** Share sheet opened for an exported video (Android does not report the chosen app here). */
+    const val VIDEO_SHARED          = "video_shared"
 }

@@ -1423,7 +1423,12 @@ private fun Step6Done(
                         putExtra(Intent.EXTRA_STREAM, uri)
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
-                    context.startActivity(Intent.createChooser(intent, "Share via"))
+                    try {
+                        context.startActivity(Intent.createChooser(intent, "Share via"))
+                        Funnel.log(Funnel.VIDEO_SHARED)
+                    } catch (_: Exception) {
+                        Toast.makeText(context, "No app available to share with", Toast.LENGTH_SHORT).show()
+                    }
                 },
                 modifier = Modifier.fillMaxWidth(),
                 colors   = ButtonDefaults.buttonColors(containerColor = Color(0xFF223344)),
