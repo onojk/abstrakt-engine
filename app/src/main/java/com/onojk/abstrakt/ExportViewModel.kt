@@ -240,6 +240,7 @@ class ExportViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val file = withContext(Dispatchers.IO) { loadAndAnalyze(ctx, uri) }
                 _pickedAudioFile.value = file
+                Funnel.once(ctx, Funnel.OWN_AUDIO_LOADED, Funnel.params("from" to "export"))
                 _selectedAudio.value   = AudioSource.PickNew
                 _step.value            = WizardStep.BEAT
             } catch (e: Exception) {

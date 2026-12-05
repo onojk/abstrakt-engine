@@ -291,6 +291,11 @@ private fun VisualizerScreen(onExportSuccess: () -> Unit = {}) {
     val exportStep   by exportVm.step.collectAsStateWithLifecycle()
 
     LaunchedEffect(exportStep) {
+        when (exportStep) {
+            WizardStep.PROGRESS -> Funnel.once(context, Funnel.FIRST_EXPORT_STARTED)
+            WizardStep.DONE     -> Funnel.once(context, Funnel.FIRST_EXPORT_COMPLETED)
+            else                -> {}
+        }
         if (exportStep == WizardStep.DONE) {
             android.os.Handler(android.os.Looper.getMainLooper()).post { onExportSuccess() }
         }
@@ -478,6 +483,8 @@ private fun VisualizerScreen(onExportSuccess: () -> Unit = {}) {
     // Single effect ensures every setting is re-applied atomically — prevents stale
     // uniforms when one setting changes and another (e.g. invertColors) is skipped.
     LaunchedEffect(kaleidoSettings, restoreNonce) {
+        // Settings only change from the sheet, so a change while it's open is the user's.
+        if (isSettingsOpen) Funnel.once(context, Funnel.FIRST_PATTERN_CHANGE, Funnel.params("how" to "setting"))
         glView.setFoldCount(kaleidoSettings.foldCount)
         glView.setSquareRotationLocked(kaleidoSettings.squareRotationLocked)
         glView.setFrameShape(kaleidoSettings.frameShape)
@@ -799,6 +806,7 @@ private fun VisualizerScreen(onExportSuccess: () -> Unit = {}) {
                 errorMsg  = null
                 try {
                     audioFile = loadAndAnalyze(context, uri)
+                    Funnel.once(context, Funnel.OWN_AUDIO_LOADED, Funnel.params("from" to "main"))
                 } catch (e: Exception) {
                     errorMsg = e.message ?: "Unknown error"
                 } finally {
@@ -900,7 +908,22 @@ private fun VisualizerScreen(onExportSuccess: () -> Unit = {}) {
         restoreNonce++
         glView.setBeatReactivity(kaleidoSettings.beatReactivity)
     }
-    fun endIntro() {
+    var introSource by remember { mutableStateOf("first_run") }
+    /** outcome: "completed" (watched through), "skip_button" or "took_over" (user did something). */
+    fun endIntro(outcome: String) {
+        val where = when (val ph = introPhase) {
+            is IntroPhase.Showcase -> "showcase_${ph.step + 1}"
+            is IntroPhase.Tour     -> "tour_${ph.step + 1}"
+            else                   -> "starting"
+        }
+        if (introPhase != IntroPhase.Off) {
+            if (outcome == "completed") {
+                Funnel.log(Funnel.ONBOARDING_COMPLETED, Funnel.params("source" to introSource))
+            } else {
+                Funnel.log(Funnel.ONBOARDING_SKIPPED,
+                    Funnel.params("source" to introSource, "method" to outcome, "at" to where))
+            }
+        }
         if (introPhase is IntroPhase.Showcase || introPhase is IntroPhase.Starting) {
             restoreUserLook()
             if (currentMode == showcaseMode(introPhase, introStartMode)) currentMode = introStartMode
@@ -913,6 +936,7 @@ private fun VisualizerScreen(onExportSuccess: () -> Unit = {}) {
     LaunchedEffect(replayRequests) {
         if (replayRequests > 0 && introPhase == IntroPhase.Off) {
             kaleidoVm.closeSheet()
+            introSource = "replay"
             introPhase = IntroPhase.Starting
         }
     }
@@ -926,7 +950,7 @@ private fun VisualizerScreen(onExportSuccess: () -> Unit = {}) {
                 audioFile = loadAndAnalyze(context, FirstRun.sampleTrackUri(context))
             } catch (e: Exception) {
                 android.util.Log.w("FirstRun", "Sample track failed to load: ${e.message}")
-                endIntro(); return@LaunchedEffect
+                endIntro("load_failed"); return@LaunchedEffect
             }
         }
         // Wait for the renderer and player; give the consent check up to 2 s, and never start
@@ -945,7 +969,10 @@ private fun VisualizerScreen(onExportSuccess: () -> Unit = {}) {
                 mediaPlayer.start(); isPlaying = true
             } catch (_: IllegalStateException) {}
             if (sample && !demoMuted) launch { fadeInVolume(mediaPlayer) { demoMuted } }
+            if (sample && isPlaying) Funnel.once(context, Funnel.SAMPLE_TRACK_PLAYED,
+                Funnel.params("muted" to demoMuted))
         }
+        Funnel.log(Funnel.ONBOARDING_STARTED, Funnel.params("source" to introSource))
         introPhase = IntroPhase.Showcase(0)
     }
 
@@ -957,13 +984,17 @@ private fun VisualizerScreen(onExportSuccess: () -> Unit = {}) {
         applyShowcaseLook(step, glView, kaleidoSettings, ::restoreUserLook)
         val expected = showcaseMode(introPhase, introStartMode)
         currentMode = expected
+        // Real time on screen; the clock stops while another window (GDPR form, shade) has focus.
         var shown = 0L
+        var last = android.os.SystemClock.uptimeMillis()
         while (shown < SHOWCASE_STEP_MS) {
             if (currentMode != expected || isSettingsOpen || isWizardOpen || audioFile?.uri != introAudioUri) {
-                endIntro(); return@LaunchedEffect
+                endIntro("took_over"); return@LaunchedEffect
             }
             delay(100L)
-            if (windowInfo.isWindowFocused) shown += 100L   // pauses under the GDPR form etc.
+            val now = android.os.SystemClock.uptimeMillis()
+            if (windowInfo.isWindowFocused) shown += now - last
+            last = now
         }
         if (step < SHOWCASE_STEPS.lastIndex) {
             introPhase = IntroPhase.Showcase(step + 1)
@@ -1109,6 +1140,7 @@ private fun VisualizerScreen(onExportSuccess: () -> Unit = {}) {
                     .alpha(if (isRendererReady) 1f else 0.3f)
                     .clickable(enabled = isRendererReady) {
                         applyAllRandomChangesToView(glView, lockedParamsFn, Random())
+                        Funnel.once(context, Funnel.FIRST_PATTERN_CHANGE, Funnel.params("how" to "surprise"))
                     },
                 contentAlignment = Alignment.Center,
             ) {
@@ -1238,6 +1270,7 @@ private fun VisualizerScreen(onExportSuccess: () -> Unit = {}) {
                     IconButton(
                         onClick  = {
                             val next = pickRandomMode(currentMode, SkinSlotRegistry.listAvailableModes())
+                            if (next != currentMode) Funnel.once(context, Funnel.FIRST_PATTERN_CHANGE, Funnel.params("how" to "shuffle"))
                             currentMode = next
                         },
                         modifier = Modifier.size(28.dp),
@@ -1332,6 +1365,7 @@ private fun VisualizerScreen(onExportSuccess: () -> Unit = {}) {
                                     modeList.getOrElse(idx + 1) { modeList.last() }
                                 else -> currentMode
                             }
+                            if (next != currentMode) Funnel.once(context, Funnel.FIRST_PATTERN_CHANGE, Funnel.params("how" to "swipe"))
                             currentMode = next
                             dragAccum = 0f
                         },
@@ -1440,7 +1474,8 @@ private fun VisualizerScreen(onExportSuccess: () -> Unit = {}) {
                                                 modeList.getOrElse(idx + 1) { modeList.last() }
                                             else -> currentMode
                                         }
-                                        currentMode = next
+                                        if (next != currentMode) Funnel.once(context, Funnel.FIRST_PATTERN_CHANGE, Funnel.params("how" to "swipe"))
+                            currentMode = next
                                         dragAccum = 0f
                                     },
                                     onHorizontalDrag = { _, delta -> dragAccum += delta },
@@ -1541,6 +1576,8 @@ private fun VisualizerScreen(onExportSuccess: () -> Unit = {}) {
             onMute    = {
                 demoMuted = !demoMuted
                 introPrefs.edit().putBoolean(FirstRun.KEY_DEMO_MUTED, demoMuted).apply()
+                if (demoMuted) Funnel.log(Funnel.DEMO_MUTED,
+                    Funnel.params("during_intro" to (introPhase != IntroPhase.Off)))
                 val v = if (demoMuted) 0f else 1f
                 try { mediaPlayer.setVolume(v, v) } catch (_: IllegalStateException) {}
             },
@@ -1550,6 +1587,8 @@ private fun VisualizerScreen(onExportSuccess: () -> Unit = {}) {
                     isPlaying = false
                 } else {
                     try { mediaPlayer.start(); isPlaying = true } catch (_: IllegalStateException) {}
+                    if (isPlaying) Funnel.once(context, Funnel.SAMPLE_TRACK_PLAYED,
+                        Funnel.params("muted" to demoMuted))
                 }
                 introPrefs.edit().putBoolean(FirstRun.KEY_DEMO_PAUSED, !isPlaying).apply()
             },
@@ -1559,18 +1598,18 @@ private fun VisualizerScreen(onExportSuccess: () -> Unit = {}) {
     // ── First-run intro overlays (drawn last, clear of the banner) ─────────────
     when (val phase = introPhase) {
         is IntroPhase.Showcase -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-            ShowcaseCaption(step = phase.step, onSkip = { endIntro() })
+            ShowcaseCaption(step = phase.step, onSkip = { endIntro("skip_button") })
         }
         is IntroPhase.Tour -> CoachMarkOverlay(
             step        = phase.step,
             targets     = tourTargets,
             onNext      = {
                 if (phase.step < TOUR_STEPS.lastIndex) introPhase = IntroPhase.Tour(phase.step + 1)
-                else endIntro()
+                else endIntro("completed")
             },
-            onSkip      = { endIntro() },
+            onSkip      = { endIntro("skip_button") },
             onExportNow = {
-                endIntro()
+                endIntro("completed")
                 exportVm.openWizard(currentMode, audioFile)
             },
         )
@@ -2040,7 +2079,10 @@ private fun VisualizerScreen(onExportSuccess: () -> Unit = {}) {
                 onHarmonyStrengthChange  = { kaleidoVm.setHarmonyStrength(it) },
                 onLutSelectionChange     = { kaleidoVm.setLutSelection(it) },
                 onLutStrengthChange      = { kaleidoVm.setLutStrength(it) },
-                onBundleApply                 = { it.applyToView(glView) },
+                onBundleApply                 = {
+                    it.applyToView(glView)
+                    Funnel.once(context, Funnel.FIRST_PATTERN_CHANGE, Funnel.params("how" to "style_bundle"))
+                },
                 onToggleLock                  = { kaleidoVm.toggleLock(it) },
             )
         }
