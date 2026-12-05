@@ -7,7 +7,7 @@ data class ExportConfig(
     val resolution: ExportResolution,
     val kaleidoFoldCount: Int = 12,
     val kaleidoSquareRotationLocked: Boolean = false,
-    val kaleidoFrameShape: FrameShape = FrameShape.Circle,
+    val kaleidoFrameShape: FrameShape = FrameShape.None,
     val kaleidoFrameColorArgb: Long = 0xFFFFFFFFL,
     val kaleidoShapeKind: ShapeKind = ShapeKind.Cylinder,
     val invertColors: Boolean = false,

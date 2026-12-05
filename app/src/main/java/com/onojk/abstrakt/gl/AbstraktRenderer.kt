@@ -98,7 +98,7 @@ internal class AbstraktRenderer(private val context: Context) : GLSurfaceView.Re
     @Volatile var kaleidoFolds          = 12f
     @Volatile var foldCount             = 12
     @Volatile var squareRotationLocked  = false
-    @Volatile var frameShape: FrameShape = FrameShape.Circle
+    @Volatile var frameShape: FrameShape = FrameShape.None
     @Volatile var frameColorArgb: Long   = 0xFFFFFFFFL
     private var frameOverlayProgram: ShaderProgram? = null
     private var kaleidoFBO  = 0

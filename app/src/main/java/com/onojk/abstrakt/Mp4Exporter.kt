@@ -47,7 +47,7 @@ class Mp4Exporter(
     private val outputFd: FileDescriptor? = null,
     private val kaleidoFoldCount: Int = 12,
     private val kaleidoSquareRotationLocked: Boolean = false,
-    private val kaleidoFrameShape: FrameShape = FrameShape.Circle,
+    private val kaleidoFrameShape: FrameShape = FrameShape.None,
     private val kaleidoFrameColorArgb: Long = 0xFFFFFFFFL,
     private val kaleidoShapeKind: ShapeKind = ShapeKind.Cylinder,
     private val invertColors: Boolean = false,
