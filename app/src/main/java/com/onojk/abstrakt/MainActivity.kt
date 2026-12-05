@@ -147,6 +147,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.layout.onGloballyPositioned
 import com.onojk.abstrakt.gl.PainterSnapshotter
 import com.onojk.abstrakt.gl.CaptureMosaicController
@@ -968,7 +969,9 @@ private fun VisualizerScreen(onExportSuccess: () -> Unit = {}) {
                 if (sample && !demoMuted) mediaPlayer.setVolume(0f, 0f)
                 mediaPlayer.start(); isPlaying = true
             } catch (_: IllegalStateException) {}
-            if (sample && !demoMuted) launch { fadeInVolume(mediaPlayer) { demoMuted } }
+            // Screen scope, not this effect's: the effect is cancelled the moment the phase
+            // changes to Showcase, which would leave the player stuck at volume 0.
+            if (sample && !demoMuted) scope.launch { fadeInVolume(mediaPlayer) { demoMuted } }
             if (sample && isPlaying) Funnel.once(context, Funnel.SAMPLE_TRACK_PLAYED,
                 Funnel.params("muted" to demoMuted))
         }
@@ -1293,7 +1296,10 @@ private fun VisualizerScreen(onExportSuccess: () -> Unit = {}) {
                 if (showAds) {
                     Spacer(Modifier.height(8.dp))
                     AndroidView(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            // Recorded so intro captions/cards can keep clear of the banner.
+                            .onGloballyPositioned { tourTargets[TourTarget.BANNER] = it.boundsInRoot() },
                         factory = { ctx ->
                             com.google.android.gms.ads.AdView(ctx).apply {
                                 setAdSize(com.google.android.gms.ads.AdSize.BANNER)
@@ -1597,8 +1603,13 @@ private fun VisualizerScreen(onExportSuccess: () -> Unit = {}) {
 
     // ── First-run intro overlays (drawn last, clear of the banner) ─────────────
     when (val phase = introPhase) {
-        is IntroPhase.Showcase -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-            ShowcaseCaption(step = phase.step, onSkip = { endIntro("skip_button") })
+        is IntroPhase.Showcase -> Box(
+            Modifier.fillMaxSize(),
+            contentAlignment = if (LocalConfiguration.current.screenWidthDp > LocalConfiguration.current.screenHeightDp)
+                Alignment.BottomStart else Alignment.BottomCenter,
+        ) {
+            ShowcaseCaption(step = phase.step, onSkip = { endIntro("skip_button") },
+                            avoid = tourTargets[TourTarget.BANNER])
         }
         is IntroPhase.Tour -> CoachMarkOverlay(
             step        = phase.step,
@@ -1608,6 +1619,7 @@ private fun VisualizerScreen(onExportSuccess: () -> Unit = {}) {
                 else endIntro("completed")
             },
             onSkip      = { endIntro("skip_button") },
+            avoid       = tourTargets[TourTarget.BANNER],
             onExportNow = {
                 endIntro("completed")
                 exportVm.openWizard(currentMode, audioFile)

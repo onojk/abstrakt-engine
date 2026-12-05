@@ -9,6 +9,11 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -121,6 +126,21 @@ internal data class TourStep(val targets: List<String>, val title: String, val b
 internal object TourTarget {
     const val MIC = "mic"; const val EXPORT = "export"; const val SURPRISE = "surprise"
     const val SETTINGS = "settings"; const val PICK_AUDIO = "pick_audio"
+    /** Not a tour stop: the banner ad's bounds, which captions/cards must never cover. */
+    const val BANNER = "banner"
+}
+
+/**
+ * Width for bottom captions/cards. Portrait: full width (the banner sits in the top half).
+ * Landscape: the banner reaches the bottom area, so keep to the strip left of it.
+ */
+@Composable
+private fun avoidBannerWidth(avoid: Rect?): androidx.compose.ui.unit.Dp? {
+    val cfg = androidx.compose.ui.platform.LocalConfiguration.current
+    if (cfg.screenWidthDp <= cfg.screenHeightDp || avoid == null || avoid.width <= 0f) return null
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val leftDp = with(density) { avoid.left.toDp() }
+    return (leftDp - 24.dp).coerceIn(220.dp, 420.dp)
 }
 
 internal val TOUR_STEPS = listOf(
@@ -143,19 +163,20 @@ internal val TOUR_STEPS = listOf(
 
 /** Bottom caption + Skip shown during the showcase. Sits at the bottom, clear of the banner. */
 @Composable
-internal fun ShowcaseCaption(step: Int, onSkip: () -> Unit, modifier: Modifier = Modifier) {
+internal fun ShowcaseCaption(step: Int, onSkip: () -> Unit, avoid: Rect? = null, modifier: Modifier = Modifier) {
     val caption = SHOWCASE_STEPS.getOrNull(step)?.caption ?: return
+    val narrow = avoidBannerWidth(avoid)
     Column(
         modifier = modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(start = 20.dp, end = 20.dp, bottom = 28.dp),
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+            .then(if (narrow != null) Modifier.width(narrow + 40.dp) else Modifier.fillMaxWidth())
+            .padding(start = 20.dp, end = 20.dp, bottom = if (narrow != null) 12.dp else 28.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
             text       = caption,
             color      = NeonCyan,
-            fontSize   = 17.sp,
+            fontSize   = if (narrow != null) 15.sp else 17.sp,
             fontWeight = FontWeight.Bold,
             textAlign  = TextAlign.Center,
             modifier   = Modifier
@@ -164,23 +185,32 @@ internal fun ShowcaseCaption(step: Int, onSkip: () -> Unit, modifier: Modifier =
                 .border(1.dp, NeonCyan.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
                 .padding(horizontal = 18.dp, vertical = 12.dp),
         )
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(if (narrow != null) 6.dp else 10.dp))
         Row(
             modifier              = Modifier.fillMaxWidth(),
             verticalAlignment     = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             ProgressDots(count = SHOWCASE_STEPS.size, active = step)
-            Text(
-                text     = FirstRun.SAMPLE_CREDIT,
-                color    = DimWhite,
-                fontSize = 11.sp,
-                modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
-                textAlign = TextAlign.Center,
-            )
+            // Wide screens: credit between dots and Skip. Narrow (landscape strip): own line.
+            if (narrow == null) CreditLine(Modifier.weight(1f).padding(horizontal = 8.dp))
             SkipButton(onSkip)
         }
+        if (narrow != null) CreditLine(Modifier.fillMaxWidth().padding(top = 4.dp))
     }
+}
+
+@Composable
+private fun CreditLine(modifier: Modifier) {
+    Text(
+        text      = FirstRun.SAMPLE_CREDIT,
+        color     = DimWhite,
+        fontSize  = 11.sp,
+        maxLines  = 1,
+        overflow  = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+        textAlign = TextAlign.Center,
+        modifier  = modifier,
+    )
 }
 
 /**
@@ -195,8 +225,10 @@ internal fun CoachMarkOverlay(
     onNext: () -> Unit,
     onSkip: () -> Unit,
     onExportNow: () -> Unit,
+    avoid: Rect? = null,
 ) {
     val s = TOUR_STEPS.getOrNull(step) ?: return
+    val narrow = avoidBannerWidth(avoid)
     val isLast = step == TOUR_STEPS.lastIndex
     Box(
         modifier = Modifier
@@ -218,10 +250,10 @@ internal fun CoachMarkOverlay(
         }
         Column(
             modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(start = 20.dp, end = 20.dp, bottom = 40.dp)
+                .align(if (narrow != null) Alignment.BottomStart else Alignment.BottomCenter)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+                .then(if (narrow != null) Modifier.width(narrow + 20.dp) else Modifier.fillMaxWidth())
+                .padding(start = 20.dp, end = if (narrow != null) 0.dp else 20.dp, bottom = 40.dp)
                 .clip(RoundedCornerShape(16.dp))
                 .background(Color.Black.copy(alpha = 0.82f))
                 .border(1.dp, NeonCyan.copy(alpha = 0.4f), RoundedCornerShape(16.dp))
@@ -240,18 +272,18 @@ internal fun CoachMarkOverlay(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (!isLast) SkipButton(onSkip)
                     if (isLast) {
-                        TextButton(onClick = onNext) { Text("Done", color = DimWhite) }
+                        TextButton(onClick = onNext) { Text("Done", color = DimWhite, maxLines = 1, softWrap = false) }
                         Spacer(Modifier.width(4.dp))
                         Button(
                             onClick = onExportNow,
                             colors  = ButtonDefaults.buttonColors(containerColor = NeonCyan),
-                        ) { Text("Export now", color = Color.Black, fontWeight = FontWeight.Bold) }
+                        ) { Text("Export now", color = Color.Black, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) }
                     } else {
                         Spacer(Modifier.width(4.dp))
                         Button(
                             onClick = onNext,
                             colors  = ButtonDefaults.buttonColors(containerColor = NeonCyan),
-                        ) { Text("Next", color = Color.Black, fontWeight = FontWeight.Bold) }
+                        ) { Text("Next", color = Color.Black, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) }
                     }
                 }
             }
@@ -304,7 +336,7 @@ internal fun DemoAudioControls(
         Row(
             modifier = Modifier
                 .align(Alignment.TopStart)
-                .statusBarsPadding()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                 .padding(start = 12.dp, top = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
