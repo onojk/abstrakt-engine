@@ -192,11 +192,10 @@ internal fun ShowcaseCaption(step: Int, onSkip: () -> Unit, avoid: Rect? = null,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             ProgressDots(count = SHOWCASE_STEPS.size, active = step)
-            // Wide screens: credit between dots and Skip. Narrow (landscape strip): own line.
-            if (narrow == null) CreditLine(Modifier.weight(1f).padding(horizontal = 8.dp))
             SkipButton(onSkip)
         }
-        if (narrow != null) CreditLine(Modifier.fillMaxWidth().padding(top = 4.dp))
+        // Own line so the full credit is always readable, even on narrower phones.
+        CreditLine(Modifier.fillMaxWidth().padding(top = 4.dp))
     }
 }
 
@@ -263,12 +262,17 @@ internal fun CoachMarkOverlay(
             Spacer(Modifier.height(6.dp))
             Text(s.body, color = Color.White, fontSize = 15.sp)
             Spacer(Modifier.height(16.dp))
+            // Narrow card (landscape strip): dots on their own line so the buttons fit.
+            if (narrow != null) {
+                ProgressDots(count = TOUR_STEPS.size, active = step)
+                Spacer(Modifier.height(10.dp))
+            }
             Row(
                 modifier              = Modifier.fillMaxWidth(),
                 verticalAlignment     = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = if (narrow != null) Arrangement.End else Arrangement.SpaceBetween,
             ) {
-                ProgressDots(count = TOUR_STEPS.size, active = step)
+                if (narrow == null) ProgressDots(count = TOUR_STEPS.size, active = step)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (!isLast) SkipButton(onSkip)
                     if (isLast) {
@@ -331,15 +335,14 @@ internal fun DemoAudioControls(
     playing: Boolean,
     onMute: () -> Unit,
     onPlayPause: () -> Unit,
+    toolbarBottomPx: Float? = null,
 ) {
-    Box(Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-                .padding(start = 12.dp, top = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
+    val cfg = androidx.compose.ui.platform.LocalConfiguration.current
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    // Portrait: the toolbar spans most of the top row on narrower phones, so the controls
+    // stack vertically just below it instead of sitting beside it.
+    val portrait = cfg.screenWidthDp < cfg.screenHeightDp
+    val buttons: @Composable () -> Unit = {
             RoundControl(
                 onClick = onMute,
                 icon    = if (muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
@@ -352,6 +355,30 @@ internal fun DemoAudioControls(
                 label   = if (playing) "Pause demo music" else "Play demo music",
                 active  = !playing,
             )
+    }
+    Box(Modifier.fillMaxSize()) {
+        if (portrait) {
+            val belowToolbar = toolbarBottomPx?.let { with(density) { it.toDp() } + 10.dp }
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .then(
+                        if (belowToolbar != null) Modifier.padding(top = belowToolbar)
+                        else Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
+                            .padding(top = 72.dp),
+                    )
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                    .padding(start = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) { buttons() }
+        } else {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                    .padding(start = 12.dp, top = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) { buttons() }
         }
     }
 }

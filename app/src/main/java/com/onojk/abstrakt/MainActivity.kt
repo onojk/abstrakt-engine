@@ -1598,6 +1598,7 @@ private fun VisualizerScreen(onExportSuccess: () -> Unit = {}) {
                 }
                 introPrefs.edit().putBoolean(FirstRun.KEY_DEMO_PAUSED, !isPlaying).apply()
             },
+            toolbarBottomPx = tourTargets[TourTarget.MIC]?.bottom,
         )
     }
 
