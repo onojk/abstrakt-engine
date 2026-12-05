@@ -160,7 +160,10 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.ui.platform.LocalView
@@ -1078,6 +1081,8 @@ private fun VisualizerScreen(onExportSuccess: () -> Unit = {}) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(Color.Black.copy(alpha = 0.72f))
+                    // Edge-to-edge: in landscape the cutout / 3-button nav bar sits at the side.
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                     .pointerInput(Unit) {
                         awaitEachGesture {
                             awaitFirstDown(requireUnconsumed = false)
@@ -1086,7 +1091,7 @@ private fun VisualizerScreen(onExportSuccess: () -> Unit = {}) {
                     },
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
+                Spacer(Modifier.windowInsetsTopHeight(WindowInsets.safeDrawing))
         // ── Top control row ────────────────────────────────────────────────────
         Row(
             modifier = Modifier

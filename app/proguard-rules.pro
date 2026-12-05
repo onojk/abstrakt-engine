@@ -63,3 +63,10 @@
 # ── Third-party ──────────────────────────────────────────────────────────────
 # JLargeArrays (via JTransforms FFT) references JVM-only sun.misc.Cleaner; absent on Android.
 -dontwarn sun.misc.**
+
+# -- Room / WorkManager ------------------------------------------------------
+# Room instantiates generated *_Impl classes by reflection. WorkManager (via
+# play-services/AdMob) uses Room for WorkDatabase; without these the minified
+# release crashes on launch in InitializationProvider (verified on emulator).
+-keep class * extends androidx.room.RoomDatabase { <init>(); }
+-keep class androidx.work.impl.WorkDatabase_Impl { *; }

@@ -1,5 +1,6 @@
 import java.util.Properties
 import java.io.FileInputStream
+import com.google.firebase.crashlytics.buildtools.gradle.CrashlyticsExtension
 
 plugins {
     alias(libs.plugins.android.application)
@@ -48,6 +49,10 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            // Bundle carries full native debug symbols (Play Console: native crash symbolication).
+            ndk { debugSymbolLevel = "FULL" }
+            // R8 mapping.txt is uploaded to Crashlytics so obfuscated traces are readable.
+            configure<CrashlyticsExtension> { mappingFileUploadEnabled = true }
             signingConfig = signingConfigs.getByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -80,8 +85,8 @@ dependencies {
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
-    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.4")
-    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.4")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.10.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.10.0")
     implementation("androidx.datastore:datastore-preferences:1.1.7")
     implementation("com.github.skydoves:colorpicker-compose:1.1.4")
     implementation("com.github.wendykierp:JTransforms:3.1")
