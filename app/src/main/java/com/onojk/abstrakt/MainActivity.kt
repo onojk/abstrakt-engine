@@ -145,6 +145,9 @@ import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import com.onojk.abstrakt.gl.PainterSnapshotter
 import com.onojk.abstrakt.gl.CaptureMosaicController
 import android.app.Activity
@@ -201,6 +204,8 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        // Hardware volume keys always control music volume in the app (not ringer).
+        volumeControlStream = android.media.AudioManager.STREAM_MUSIC
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         WindowInsetsControllerCompat(window, window.decorView).let { ctrl ->
             ctrl.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -344,6 +349,25 @@ private fun VisualizerScreen(onExportSuccess: () -> Unit = {}) {
     // Kaleido settings sheet — survives rotation via ViewModel StateFlow.
     val isSettingsOpen by kaleidoVm.isSheetOpen.collectAsStateWithLifecycle()
 
+    // First-run intro (sample track + showcase + coach marks) — see Onboarding.kt.
+    val introPrefs = remember { context.getSharedPreferences("abstrakt_prefs", Context.MODE_PRIVATE) }
+    var introPhase by remember {
+        mutableStateOf<IntroPhase>(
+            if (FirstRun.shouldShowIntro(introPrefs)) IntroPhase.Starting else IntroPhase.Off
+        )
+    }
+    // Bumped to re-push the user's saved settings to the renderer after the showcase.
+    var restoreNonce by remember { mutableIntStateOf(0) }
+    // Bounds of the real toolbar controls, for the coach-mark rings.
+    val tourTargets = remember { mutableStateMapOf<String, androidx.compose.ui.geometry.Rect>() }
+    // Set once MediaPlayer has prepared a given track (the intro waits for it).
+    var preparedUri by remember { mutableStateOf<Uri?>(null) }
+    // Demo-track mute / pause, remembered across launches. Muting only silences the player:
+    // the visuals are driven by the pre-analysed track, so they keep reacting.
+    var demoMuted  by remember { mutableStateOf(introPrefs.getBoolean(FirstRun.KEY_DEMO_MUTED, false)) }
+    // Focus is lost while the GDPR form, the notification shade or a dialog is up.
+    val windowInfo = androidx.compose.ui.platform.LocalWindowInfo.current
+
     val view     = LocalView.current
     val activity = context as Activity
     var isToolbarVisible  by remember { mutableStateOf(false) }
@@ -357,8 +381,8 @@ private fun VisualizerScreen(onExportSuccess: () -> Unit = {}) {
     }
 
     // Auto-hide chrome after 3 s of inactivity.
-    LaunchedEffect(isToolbarVisible, lastInteractionMs, isSettingsOpen) {
-        if (isToolbarVisible && !isSettingsOpen) {
+    LaunchedEffect(isToolbarVisible, lastInteractionMs, isSettingsOpen, introPhase) {
+        if (isToolbarVisible && !isSettingsOpen && introPhase !is IntroPhase.Tour) {
             delay(3_000)
             if (System.currentTimeMillis() - lastInteractionMs >= 3_000) {
                 isToolbarVisible = false
@@ -423,6 +447,11 @@ private fun VisualizerScreen(onExportSuccess: () -> Unit = {}) {
             isPlaying = false
             playbackFraction = 0f
         }
+        // The bundled ~60 s sample is cut to loop seamlessly; user songs play once as before.
+        try { mediaPlayer.isLooping = FirstRun.isSampleTrack(context, af.uri) } catch (_: IllegalStateException) {}
+        val vol = if (FirstRun.isSampleTrack(context, af.uri) && demoMuted) 0f else 1f
+        try { mediaPlayer.setVolume(vol, vol) } catch (_: IllegalStateException) {}
+        preparedUri = af.uri
         reactiveEngine.reset()
     }
 
@@ -448,7 +477,7 @@ private fun VisualizerScreen(onExportSuccess: () -> Unit = {}) {
     // Push all kaleido settings to the GL renderer whenever any field changes.
     // Single effect ensures every setting is re-applied atomically — prevents stale
     // uniforms when one setting changes and another (e.g. invertColors) is skipped.
-    LaunchedEffect(kaleidoSettings) {
+    LaunchedEffect(kaleidoSettings, restoreNonce) {
         glView.setFoldCount(kaleidoSettings.foldCount)
         glView.setSquareRotationLocked(kaleidoSettings.squareRotationLocked)
         glView.setFrameShape(kaleidoSettings.frameShape)
@@ -861,6 +890,95 @@ private fun VisualizerScreen(onExportSuccess: () -> Unit = {}) {
         }
     }
 
+    // ── First-run intro driver ────────────────────────────────────────────────
+    val consentSettled by AdsConsent.settled.collectAsState()
+    val replayRequests by FirstRun.replayRequests.collectAsState()
+    var introStartMode by remember { mutableStateOf<Mode>(Mode.Cyclone) }
+    var introAudioUri  by remember { mutableStateOf<Uri?>(null) }
+
+    fun restoreUserLook() {
+        restoreNonce++
+        glView.setBeatReactivity(kaleidoSettings.beatReactivity)
+    }
+    fun endIntro() {
+        if (introPhase is IntroPhase.Showcase || introPhase is IntroPhase.Starting) {
+            restoreUserLook()
+            if (currentMode == showcaseMode(introPhase, introStartMode)) currentMode = introStartMode
+        }
+        introPhase = IntroPhase.Off
+        FirstRun.markDone(introPrefs)
+        kaleidoVm.markImmersiveTooltipShown()
+    }
+
+    LaunchedEffect(replayRequests) {
+        if (replayRequests > 0 && introPhase == IntroPhase.Off) {
+            kaleidoVm.closeSheet()
+            introPhase = IntroPhase.Starting
+        }
+    }
+
+    // Starting: load the sample (unless the user already has a song), then wait for the
+    // renderer, the player and the GDPR form before the showcase begins.
+    LaunchedEffect(introPhase == IntroPhase.Starting) {
+        if (introPhase != IntroPhase.Starting) return@LaunchedEffect
+        if (audioFile == null) {
+            try {
+                audioFile = loadAndAnalyze(context, FirstRun.sampleTrackUri(context))
+            } catch (e: Exception) {
+                android.util.Log.w("FirstRun", "Sample track failed to load: ${e.message}")
+                endIntro(); return@LaunchedEffect
+            }
+        }
+        // Wait for the renderer and player; give the consent check up to 2 s, and never start
+        // while another window (e.g. the GDPR form) has focus.
+        val t0 = System.currentTimeMillis()
+        while (!isRendererReady || preparedUri != audioFile?.uri || !windowInfo.isWindowFocused ||
+               (!consentSettled && System.currentTimeMillis() - t0 < 2_000L)) {
+            delay(100L)
+        }
+        introStartMode = currentMode
+        introAudioUri  = audioFile?.uri
+        if (!isPlaying && !introPrefs.getBoolean(FirstRun.KEY_DEMO_PAUSED, false)) {
+            val sample = FirstRun.isSampleTrack(context, audioFile?.uri)
+            try {
+                if (sample && !demoMuted) mediaPlayer.setVolume(0f, 0f)
+                mediaPlayer.start(); isPlaying = true
+            } catch (_: IllegalStateException) {}
+            if (sample && !demoMuted) launch { fadeInVolume(mediaPlayer) { demoMuted } }
+        }
+        introPhase = IntroPhase.Showcase(0)
+    }
+
+    // Showcase: one look per step; the user taking over (swipe, settings, export, own song)
+    // ends the intro quietly so it never fights them.
+    val showcaseStep = (introPhase as? IntroPhase.Showcase)?.step
+    LaunchedEffect(showcaseStep) {
+        val step = showcaseStep ?: return@LaunchedEffect
+        applyShowcaseLook(step, glView, kaleidoSettings, ::restoreUserLook)
+        val expected = showcaseMode(introPhase, introStartMode)
+        currentMode = expected
+        var shown = 0L
+        while (shown < SHOWCASE_STEP_MS) {
+            if (currentMode != expected || isSettingsOpen || isWizardOpen || audioFile?.uri != introAudioUri) {
+                endIntro(); return@LaunchedEffect
+            }
+            delay(100L)
+            if (windowInfo.isWindowFocused) shown += 100L   // pauses under the GDPR form etc.
+        }
+        if (step < SHOWCASE_STEPS.lastIndex) {
+            introPhase = IntroPhase.Showcase(step + 1)
+        } else {
+            restoreUserLook()
+            currentMode = introStartMode
+            introPhase = IntroPhase.Tour(0)
+        }
+    }
+
+    // Tour: keep the real controls on screen while the coach marks point at them.
+    LaunchedEffect(introPhase) {
+        if (introPhase is IntroPhase.Tour) isToolbarVisible = true
+    }
+
     // ── Export wizard swap ────────────────────────────────────────────────────
     if (isWizardOpen) {
         ExportWizard(
@@ -946,6 +1064,7 @@ private fun VisualizerScreen(onExportSuccess: () -> Unit = {}) {
             // Mic toggle button
             Box(
                 modifier = Modifier
+                    .onGloballyPositioned { tourTargets[TourTarget.MIC] = it.boundsInRoot() }
                     .size(40.dp)
                     .clip(CircleShape)
                     .background(
@@ -967,6 +1086,7 @@ private fun VisualizerScreen(onExportSuccess: () -> Unit = {}) {
             // Export button
             Box(
                 modifier = Modifier
+                    .onGloballyPositioned { tourTargets[TourTarget.EXPORT] = it.boundsInRoot() }
                     .size(40.dp)
                     .clip(CircleShape)
                     .background(NeonCyan.copy(alpha = 0.15f))
@@ -982,6 +1102,7 @@ private fun VisualizerScreen(onExportSuccess: () -> Unit = {}) {
             // ✦ Surprise me button — randomize all unlocked params in one tap
             Box(
                 modifier = Modifier
+                    .onGloballyPositioned { tourTargets[TourTarget.SURPRISE] = it.boundsInRoot() }
                     .size(40.dp)
                     .clip(CircleShape)
                     .background(NeonCyan.copy(alpha = 0.15f))
@@ -1015,6 +1136,7 @@ private fun VisualizerScreen(onExportSuccess: () -> Unit = {}) {
             // ⚙ Settings button
             Box(
                 modifier = Modifier
+                    .onGloballyPositioned { tourTargets[TourTarget.SETTINGS] = it.boundsInRoot() }
                     .size(40.dp)
                     .clip(CircleShape)
                     .background(NeonCyan.copy(alpha = 0.15f))
@@ -1066,6 +1188,7 @@ private fun VisualizerScreen(onExportSuccess: () -> Unit = {}) {
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = NeonCyan),
+                    modifier = Modifier.onGloballyPositioned { tourTargets[TourTarget.PICK_AUDIO] = it.boundsInRoot() },
                 ) {
                     Text("Pick audio file", color = Color.Black, fontWeight = FontWeight.Bold)
                 }
@@ -1369,7 +1492,7 @@ private fun VisualizerScreen(onExportSuccess: () -> Unit = {}) {
         }  // end base layer Box
 
         // ── First-launch immersive tooltip ────────────────────────────────────
-        if (!hasShownImmersiveTooltip && !isToolbarVisible) {
+        if (!hasShownImmersiveTooltip && !isToolbarVisible && introPhase == IntroPhase.Off) {
             Box(
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -1408,6 +1531,50 @@ private fun VisualizerScreen(onExportSuccess: () -> Unit = {}) {
                 }
             }
         }
+    }
+
+    // ── Demo-track controls: top-left, clear of the right-aligned toolbar and the banner ──
+    if (FirstRun.isSampleTrack(context, audioFile?.uri) && !isWizardOpen) {
+        DemoAudioControls(
+            muted     = demoMuted,
+            playing   = isPlaying,
+            onMute    = {
+                demoMuted = !demoMuted
+                introPrefs.edit().putBoolean(FirstRun.KEY_DEMO_MUTED, demoMuted).apply()
+                val v = if (demoMuted) 0f else 1f
+                try { mediaPlayer.setVolume(v, v) } catch (_: IllegalStateException) {}
+            },
+            onPlayPause = {
+                if (isPlaying) {
+                    try { mediaPlayer.pause() } catch (_: IllegalStateException) {}
+                    isPlaying = false
+                } else {
+                    try { mediaPlayer.start(); isPlaying = true } catch (_: IllegalStateException) {}
+                }
+                introPrefs.edit().putBoolean(FirstRun.KEY_DEMO_PAUSED, !isPlaying).apply()
+            },
+        )
+    }
+
+    // ── First-run intro overlays (drawn last, clear of the banner) ─────────────
+    when (val phase = introPhase) {
+        is IntroPhase.Showcase -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+            ShowcaseCaption(step = phase.step, onSkip = { endIntro() })
+        }
+        is IntroPhase.Tour -> CoachMarkOverlay(
+            step        = phase.step,
+            targets     = tourTargets,
+            onNext      = {
+                if (phase.step < TOUR_STEPS.lastIndex) introPhase = IntroPhase.Tour(phase.step + 1)
+                else endIntro()
+            },
+            onSkip      = { endIntro() },
+            onExportNow = {
+                endIntro()
+                exportVm.openWizard(currentMode, audioFile)
+            },
+        )
+        else -> {}
     }
 
     // ── Long-press bottom sheet ───────────────────────────────────────────────
@@ -3724,6 +3891,26 @@ private fun KaleidoSettingsContent(
             }
         }
 
+        // ── HELP ─────────────────────────────────────────────────────────────
+        Spacer(Modifier.height(16.dp))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
+        Spacer(Modifier.height(16.dp))
+        Text("Help", style = MaterialTheme.typography.titleMedium, color = Color.White)
+        Spacer(Modifier.height(8.dp))
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { FirstRun.requestReplay() }
+                .padding(vertical = 8.dp),
+        ) {
+            Text("Replay intro", style = MaterialTheme.typography.bodyMedium, color = Color.White)
+            Text(
+                "Watch the 30-second tour of what abstrakt can do.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
         Spacer(Modifier.height(96.dp))
     }
 }
@@ -3829,4 +4016,47 @@ private fun bpmRotationTarget(snap: AudioSnapshot, settings: KaleidoSettings): F
     if (!settings.bpmRotationLock) return null
     val bpm = snap.currentBpm ?: return null
     return (2.0 * Math.PI / settings.beatsPerRevolution * (bpm / 60.0)).toFloat()
+}
+
+
+// ── First-run showcase looks ─────────────────────────────────────────────────
+// Applied to the renderer only (like the style chips in settings); never persisted.
+
+private const val SHOWCASE_SKIN = 2   // built-in skin shown in step 1
+
+/** Mode each showcase step displays: step 1 shows a skin; the others use colourful Cyclone. */
+private fun showcaseMode(phase: IntroPhase, startMode: Mode): Mode = when (phase) {
+    is IntroPhase.Showcase -> if (phase.step == 1) Mode.Builtin(SHOWCASE_SKIN) else Mode.Cyclone
+    else                   -> startMode
+}
+
+private fun applyShowcaseLook(
+    step: Int,
+    glView: AbstraktGLSurfaceView,
+    settings: KaleidoSettings,
+    restoreUserLook: () -> Unit,
+) {
+    when (step) {
+        0, 1 -> restoreUserLook()
+        // Picked from all 7 bundles on Cyclone: these stay bright on a phone screen.
+        2    -> StyleBundle.MINIMAL.applyToView(glView)
+        3    -> {
+            StyleBundle.CALM.applyToView(glView)
+            glView.setChromaAberrationEnabled(true)
+            glView.setChromaAberrationIntensity(0.014f)
+            glView.setChromaAberrationAudioReact(true)
+        }
+    }
+}
+
+
+/** Ramps the player from silent to full volume over ~1.5 s (stops early if muted). */
+private suspend fun fadeInVolume(player: MediaPlayer, isMuted: () -> Boolean) {
+    val steps = 15
+    for (i in 1..steps) {
+        delay(100L)
+        if (isMuted()) return
+        val v = i / steps.toFloat()
+        try { player.setVolume(v, v) } catch (_: IllegalStateException) { return }
+    }
 }

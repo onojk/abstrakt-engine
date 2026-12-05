@@ -1590,6 +1590,7 @@ internal fun resolveUserSkinPath(mode: Mode): String? {
 }
 
 private fun audioFileName(audioFile: AudioFile, context: Context): String {
+    if (FirstRun.isSampleTrack(context, audioFile.uri)) return "${FirstRun.SAMPLE_TITLE} (sample)"
     return try {
         context.contentResolver.query(
             audioFile.uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null
